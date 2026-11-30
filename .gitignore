@@ -1,0 +1,13 @@
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+tempCodeRunnerFile.py
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+*.spec
+.vscode/
