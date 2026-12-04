@@ -1,27 +1,116 @@
-
+import os
+import sys
+import sqlite3
+from pathlib import Path
+from contextlib import closing
 import tkinter as tk
 from tkinter import messagebox, ttk
 import math
-import sqlite3
-from contextlib import closing
-from pathlib import Path
+from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.colors import HexColor
 
-DB_PATH = Path(__file__).resolve().parent / "rent_bills.db"
+if getattr(sys, "frozen", False):
+
+    DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "RentEase"
+
+else:
+
+    DATA_DIR = Path(__file__).resolve().parent
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# =====================================
+# DATABASE CONFIGURATION
+# =====================================
+
+if getattr(sys, "frozen", False):
+
+    DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "RentEase"
+
+else:
+
+    DATA_DIR = Path(__file__).resolve().parent
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+DB_PATH = DATA_DIR / "rent_bills.db"
+
+
+# =====================================
+# AUTOMATIC DATABASE INITIALIZATION
+# =====================================
+
+def initialize_database():
+
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS bills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rent REAL,
+                food REAL,
+                electricity_units REAL,
+                charge_per_units REAL,
+                person INTEGER,
+                total_bill REAL,
+                per_person REAL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        conn.commit()
+
+
+initialize_database()
 
 # =====================================
 # 1. MAIN WINDOW
 # =====================================
 
 root = tk.Tk()
+root.withdraw()
 root.title("RentEase - Smart Expense Splitter")
-root.geometry("1150x750")
+root.geometry("1150x850")
 root.minsize(1000, 650)
 root.configure(bg="#0F172A")
+# =====================================
+# CUSTOM APPLICATION ICON
+# =====================================
+
+ICON_PATH = Path(__file__).resolve().parent / "RentEase.ico"
+
+if ICON_PATH.is_file():
+    root.iconbitmap(default=str(ICON_PATH))
 
 # =====================================
 # 2. HEADING
 # =====================================
+from PIL import Image, ImageTk
 
+LOGO_PATH = Path(__file__).resolve().parent / "RentEase.png"
+
+if LOGO_PATH.is_file():
+
+    logo_image = Image.open(LOGO_PATH)
+
+    logo_image = logo_image.resize(
+        (75, 75),
+        Image.Resampling.LANCZOS
+    )
+
+    logo_photo = ImageTk.PhotoImage(logo_image)
+
+    logo_label = tk.Label(
+        root,
+        image=logo_photo,
+        bg="#0F172A"
+    )
+
+    logo_label.image = logo_photo
+
+    logo_label.pack(pady=(10, 0))
+    
 heading = tk.Label(
     root,
     text="RentEase",
@@ -710,190 +799,822 @@ save_button.bind(
 )
 
 # =====================================
-# 20. BILL HISTORY WINDOW
+# 20. UPGRADED BILL HISTORY
 # =====================================
 
-def view_history():
+# =====================================
+# MONTHLY EXPENSE ANALYTICS
+# =====================================
 
-    history_window = tk.Toplevel(root)
+def monthly_analytics():
 
-    history_window.title("RentEase - Bill History")
-    history_window.geometry("1100x600")
-    history_window.configure(bg="#0F172A")
+    # FETCH DATA FROM SQLITE
 
-    history_heading = tk.Label(
-        history_window,
-        text="Bill History",
-        font=("Segoe UI", 28, "bold"),
-        bg="#0F172A",
-        fg="#8AE0E3"
-    )
+    try:
 
-    history_heading.pack(pady=20)
+        if not DB_PATH.is_file():
+            raise sqlite3.OperationalError("Database not found.")
 
-    # =================================
-    # DARK THEME TABLE STYLING
-    # =================================
+        with closing(sqlite3.connect(DB_PATH)) as conn:
 
-    style = ttk.Style(history_window)
+            monthly_data = conn.execute("""
+                SELECT
+                    strftime('%Y-%m', created_at, 'localtime') AS month,
+                    SUM(total_bill)
+                FROM bills
+                WHERE strftime(
+                    '%Y-%m', created_at, 'localtime'
+                ) IS NOT NULL
+                GROUP BY month
+                ORDER BY month
+            """).fetchall()
 
-    style.theme_use("clam")
+            statistics = conn.execute("""
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(total_bill), 0),
+                    COALESCE(SUM(rent), 0),
+                    COALESCE(SUM(food), 0),
+                    COALESCE(
+                        SUM(electricity_units * charge_per_units), 0
+                    )
+                FROM bills
+            """).fetchone()
 
-    style.configure(
-        "History.Treeview",
-        background="#1E293B",
-        foreground="#F8FAFC",
-        fieldbackground="#1E293B",
-        rowheight=38,
-        font=("Segoe UI", 11),
-        borderwidth=0
-    )
+    except sqlite3.Error as error:
 
-    style.configure(
-        "History.Treeview.Heading",
-        background="#334155",
-        foreground="#8AE0E3",
-        font=("Segoe UI", 11, "bold"),
-        relief="flat"
-    )
+        messagebox.showerror("Database Error", str(error))
+        return
 
-    style.map(
-        "History.Treeview",
-        background=[("selected", "#0891B2")],
-        foreground=[("selected", "white")]
-    )
+    count, total, rent, food, electricity = statistics
 
-    style.map(
-        "History.Treeview.Heading",
-        background=[("active", "#475569")]
-    )
+    if count == 0:
 
-    # =================================
-    # TABLE COLUMNS
-    # =================================
-
-    columns = (
-        "ID",
-        "Rent",
-        "Food",
-        "Units",
-        "Charge",
-        "Persons",
-        "Total",
-        "Per Person",
-        "Date"
-    )
-
-    table_frame = tk.Frame(
-        history_window,
-        bg="#0F172A"
-    )
-
-    table_frame.pack(
-        fill="both",
-        expand=True,
-        padx=20,
-        pady=20
-    )
-
-    tree = ttk.Treeview(
-        table_frame,
-        columns=columns,
-        show="headings",
-        style="History.Treeview"
-    )
-
-    for column in columns:
-
-        tree.heading(column, text=column)
-
-        tree.column(
-            column,
-            width=100,
-            anchor="center"
-        )
-
-    tree.column("ID", width=50)
-    tree.column("Date", width=190)
-
-    # Vertical scrollbar
-
-    scrollbar = ttk.Scrollbar(
-        table_frame,
-        orient="vertical",
-        command=tree.yview
-    )
-
-    tree.configure(
-        yscrollcommand=scrollbar.set
-    )
-
-    scrollbar.pack(
-        side="right",
-        fill="y"
-    )
-
-    tree.pack(
-        fill="both",
-        expand=True
-    )
-
-    # =================================
-    # FETCH SQLITE RECORDS
-    # =================================
-
-    if not DB_PATH.is_file():
-
-        messagebox.showerror(
-            "Database Error",
-            "Database file not found.",
-            parent=history_window
+        messagebox.showwarning(
+            "No Data",
+            "Please save at least one bill first."
         )
 
         return
 
-    try:
+    average = total / count
 
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+    highest_month = max(
+        monthly_data,
+        key=lambda row: row[1]
+    )[0] if monthly_data else "N/A"
 
-            cursor = conn.cursor()
+    # CREATE ANALYTICS WINDOW
 
-            cursor.execute("""
-                SELECT
-                    id,
-                    rent,
-                    food,
-                    electricity_units,
-                    charge_per_units,
-                    person,
-                    total_bill,
-                    per_person,
-                    created_at
-                FROM bills
-                ORDER BY id DESC
-            """)
+    window = tk.Toplevel(root)
 
-            records = cursor.fetchall()
+    window.title("RentEase - Monthly Expense Analytics")
+    window.geometry("1050x750")
+    window.configure(bg="#0F172A")
 
-            for record in records:
+    tk.Label(
+        window,
+        text="Monthly Expense Analytics",
+        font=("Segoe UI", 26, "bold"),
+        bg="#0F172A",
+        fg="#8AE0E3"
+    ).pack(pady=15)
 
-                tree.insert(
-                    "",
-                    tk.END,
-                    values=record
-                )
+    # =====================================
+    # SUMMARY CARDS
+    # =====================================
 
-    except sqlite3.Error as error:
+    cards = tk.Frame(window, bg="#0F172A")
+    cards.pack(fill="x", padx=25)
 
-        messagebox.showerror(
-            "Database Error",
-            str(error),
-            parent=history_window
+    def create_card(title, value, color):
+
+        card = tk.Frame(cards, bg="#1E293B")
+
+        card.pack(
+            side="left",
+            fill="both",
+            expand=True,
+            padx=5
         )
 
-# =====================================
-# 21. VIEW HISTORY BUTTON
-# =====================================
+        tk.Label(
+            card,
+            text=title,
+            font=("Segoe UI", 12),
+            bg="#1E293B",
+            fg="#94A3B8"
+        ).pack(pady=(12, 0))
+
+        tk.Label(
+            card,
+            text=value,
+            font=("Segoe UI", 22, "bold"),
+            bg="#1E293B",
+            fg=color
+        ).pack(pady=(0, 12))
+
+    create_card(
+        "Total Expenses",
+        f"₹{total:,.2f}",
+        "#8AE0E3"
+    )
+
+    create_card(
+        "Average Bill",
+        f"₹{average:,.2f}",
+        "#34D399"
+    )
+
+    create_card(
+        "Highest Spending Month",
+        highest_month,
+        "#FBBF24"
+    )
+
+    # =====================================
+    # MONTHLY BAR CHART
+    # =====================================
+
+    tk.Label(
+        window,
+        text="Monthly Spending Trend",
+        font=("Segoe UI", 18, "bold"),
+        bg="#0F172A",
+        fg="white"
+    ).pack(pady=(15, 5))
+
+    canvas = tk.Canvas(
+        window,
+        width=900,
+        height=260,
+        bg="#1E293B",
+        highlightthickness=0
+    )
+
+    canvas.pack(pady=5)
+
+    # Latest six recorded months
+
+    chart_data = monthly_data[-6:]
+
+    if chart_data:
+
+        max_value = max(
+            amount for month, amount in chart_data
+        )
+
+        scale = max(max_value, 1)
+
+        bar_space = 820 / len(chart_data)
+
+        baseline = 215
+
+        canvas.create_line(
+            40, baseline, 860, baseline,
+            fill="#64748B"
+        )
+
+        for index, (month, amount) in enumerate(chart_data):
+
+            bar_height = amount / scale * 165
+
+            center = 40 + (index + 0.5) * bar_space
+
+            bar_width = min(75, bar_space * 0.6)
+
+            canvas.create_rectangle(
+                center - bar_width / 2,
+                baseline - bar_height,
+                center + bar_width / 2,
+                baseline,
+                fill="#8AE0E3",
+                outline=""
+            )
+
+            canvas.create_text(
+                center,
+                baseline - bar_height - 15,
+                text=f"₹{amount:,.0f}",
+                fill="white",
+                font=("Segoe UI", 11, "bold")
+            )
+
+            canvas.create_text(
+                center,
+                baseline + 20,
+                text=month,
+                fill="#94A3B8",
+                font=("Segoe UI", 11)
+            )
+
+    else:
+
+        canvas.create_text(
+            450, 130,
+            text="No dated records available",
+            fill="#94A3B8",
+            font=("Segoe UI", 15)
+        )
+
+    # =====================================
+    # CATEGORY-WISE EXPENSE ANALYSIS
+    # =====================================
+
+    tk.Label(
+        window,
+        text="Category-wise Expenses",
+        font=("Segoe UI", 18, "bold"),
+        bg="#0F172A",
+        fg="white"
+    ).pack(pady=(15, 5))
+
+    category_frame = tk.Frame(
+        window,
+        bg="#1E293B"
+    )
+
+    category_frame.pack(
+        fill="x",
+        padx=40,
+        pady=5
+    )
+
+    categories = [
+        ("Rent", rent, "#8AE0E3"),
+        ("Food", food, "#818CF8"),
+        ("Electricity", electricity, "#FBBF24")
+    ]
+
+    category_total = rent + food + electricity
+
+    for name, amount, color in categories:
+
+        percentage = (
+            amount / category_total * 100
+            if category_total > 0 else 0
+        )
+
+        tk.Label(
+            category_frame,
+            text=f"{name}: ₹{amount:,.2f} ({percentage:.1f}%)",
+            font=("Segoe UI", 12, "bold"),
+            bg="#1E293B",
+            fg=color
+        ).pack(
+            anchor="w",
+            padx=20,
+            pady=(6, 2)
+        )
+
+        bar = tk.Canvas(
+            category_frame,
+            width=800,
+            height=10,
+            bg="#334155",
+            highlightthickness=0
+        )
+
+        bar.pack(
+            anchor="w",
+            padx=20,
+            pady=(0, 5)
+        )
+
+        bar.create_rectangle(
+            0,
+            0,
+            800 * percentage / 100,
+            10,
+            fill=color,
+            outline=""
+        )
+
+    tk.Label(
+        window,
+        text=f"Analysis based on {count} saved bills",
+        font=("Segoe UI", 11),
+        bg="#0F172A",
+        fg="#94A3B8"
+    ).pack(pady=10)
+
+def view_history():
+    import csv
+    from tkinter import filedialog
+
+    window = tk.Toplevel(root)
+    window.title("RentEase - Bill History")
+    window.geometry("1100x650")
+    window.configure(bg="#0F172A")
+
+    tk.Label(window, text="Bill History",
+             font=("Segoe UI", 28, "bold"),
+             bg="#0F172A", fg="#8AE0E3").pack(pady=15)
+
+    # SUMMARY
+
+    summary = tk.Label(window, font=("Segoe UI", 14, "bold"),
+                       bg="#0F172A", fg="#34D399")
+    summary.pack(pady=8)
+
+    # SEARCH BAR
+
+    search = tk.StringVar(master=window)
+
+    tk.Label(window, text="Search by ID, amount or date",
+             bg="#0F172A", fg="white").pack()
+
+    tk.Entry(window, textvariable=search, width=40,
+             font=("Segoe UI", 13), bg="#1E293B",
+             fg="white", insertbackground="white").pack(pady=8, ipady=5)
+
+    # DARK TABLE STYLE
+
+    style = ttk.Style(window)
+    style.theme_use("clam")
+
+    style.configure("History.Treeview", background="#1E293B",
+                    foreground="white", fieldbackground="#1E293B",
+                    rowheight=35, font=("Segoe UI", 11))
+
+    style.configure("History.Treeview.Heading", background="#334155",
+                    foreground="#8AE0E3", font=("Segoe UI", 11, "bold"))
+
+    style.map("History.Treeview",
+              background=[("selected", "#0891B2")],
+              foreground=[("selected", "white")])
+
+    columns = ("ID", "Rent", "Food", "Units", "Charge",
+               "Persons", "Total", "Per Person", "Date")
+
+    # ACTION BUTTON FRAME
+
+    actions = tk.Frame(window, bg="#0F172A")
+    actions.pack(side="bottom", pady=15)
+
+    status = tk.Label(window, bg="#0F172A", fg="#94A3B8")
+    status.pack(side="bottom")
+
+    # TABLE FRAME
+
+    frame = tk.Frame(window, bg="#0F172A")
+    frame.pack(fill="both", expand=True, padx=20, pady=10)
+
+    frame.rowconfigure(0, weight=1)
+    frame.columnconfigure(0, weight=1)
+
+    tree = ttk.Treeview(frame, columns=columns, show="headings",
+                        style="History.Treeview", selectmode="browse")
+
+    for column in columns:
+        tree.heading(column, text=column)
+        tree.column(column, width=100, anchor="center")
+
+    tree.column("ID", width=55)
+    tree.column("Date", width=190)
+
+    # SCROLLBARS
+
+    vertical = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+
+    horizontal = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+
+    tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+
+    tree.grid(row=0, column=0, sticky="nsew")
+    vertical.grid(row=0, column=1, sticky="ns")
+    horizontal.grid(row=1, column=0, sticky="ew")
+
+    records = []
+    visible = []
+
+    # LIVE SEARCH FUNCTION
+
+    def filter_bills(*args):
+
+        query = search.get().strip().casefold()
+
+        visible[:] = [r for r in records
+                      if any(query in str(v).casefold() for v in r)]
+
+        for item in tree.get_children():
+            tree.delete(item)
+
+        for r in visible:
+            tree.insert("", "end", iid=str(r[0]), values=r)
+
+        status.config(text=f"Showing {len(visible)} of {len(records)} bills")
+
+    # REFRESH FUNCTION
+
+    def refresh():
+
+        try:
+
+            if not DB_PATH.is_file():
+                raise sqlite3.OperationalError("Database not found.")
+
+            with closing(sqlite3.connect(DB_PATH)) as conn:
+
+                records[:] = conn.execute("""
+                    SELECT id, rent, food, electricity_units,
+                           charge_per_units, person, total_bill,
+                           per_person, created_at
+                    FROM bills ORDER BY id DESC
+                """).fetchall()
+
+        except sqlite3.Error as error:
+
+            records.clear()
+
+            messagebox.showerror("Database Error", str(error), parent=window)
+
+        total = sum(r[6] or 0 for r in records)
+
+        latest = (records[0][7] or 0) if records else 0
+
+        summary.config(text=f"Saved Bills: {len(records)}    |    "
+                            f"Total: ₹{total:,.2f}    |    "
+                            f"Latest Per Person: ₹{latest:,.2f}")
+
+        filter_bills()
+
+    # DELETE FUNCTION
+
+    def delete_bill():
+
+        selected = tree.selection()
+
+        if not selected:
+            messagebox.showwarning("Select Bill", "Select a bill first.",
+                                   parent=window)
+            return
+
+        bill_id = int(selected[0])
+
+        if not messagebox.askyesno("Confirm Delete",
+                                   f"Permanently delete bill #{bill_id}?",
+                                   parent=window):
+            return
+
+        try:
+
+            if not DB_PATH.is_file():
+                raise sqlite3.OperationalError("Database not found.")
+
+            with closing(sqlite3.connect(DB_PATH)) as conn:
+
+                conn.execute("DELETE FROM bills WHERE id = ?", (bill_id,))
+
+                conn.commit()
+
+            refresh()
+
+        except sqlite3.Error as error:
+
+            messagebox.showerror("Database Error", str(error), parent=window)
+
+    # EXPORT CSV FUNCTION
+
+    def export_csv():
+
+        if not visible:
+
+            messagebox.showwarning("No Bills", "No displayed bills to export.",
+                                   parent=window)
+            return
+
+        path = filedialog.asksaveasfilename(
+            parent=window,
+            defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv")],
+            initialfile="RentEase_Bills.csv"
+        )
+
+        if not path:
+            return
+
+        try:
+
+            if Path(path).resolve() == DB_PATH.resolve():
+                raise OSError("Choose a different file from the database.")
+
+            with open(path, "w", newline="", encoding="utf-8-sig") as file:
+
+                writer = csv.writer(file)
+                writer.writerow(columns)
+                writer.writerows(visible)
+
+            messagebox.showinfo("Success", "CSV exported successfully!",
+                                parent=window)
+
+        except OSError as error:
+
+            messagebox.showerror("Export Error", str(error), parent=window)
+
+    # =====================================
+    # EXPORT PDF FUNCTION
+    # =====================================
+
+    def export_pdf():
+
+        selected = tree.selection()
+
+        if not selected:
+
+            messagebox.showwarning(
+                "Select Bill",
+                "Please select a bill to export.",
+                parent=window
+            )
+            return
+
+        bill_id = int(selected[0])
+
+        try:
+
+            if not DB_PATH.is_file():
+                raise sqlite3.OperationalError(
+                    "Database not found."
+                )
+
+            with closing(sqlite3.connect(DB_PATH)) as conn:
+
+                record = conn.execute("""
+                    SELECT id, rent, food,
+                           electricity_units,
+                           charge_per_units, person,
+                           total_bill, per_person,
+                           created_at
+                    FROM bills
+                    WHERE id = ?
+                """, (bill_id,)).fetchone()
+
+            if record is None:
+
+                messagebox.showwarning(
+                    "Bill Not Found",
+                    "This bill no longer exists.",
+                    parent=window
+                )
+                refresh()
+                return
+
+        except sqlite3.Error as error:
+
+            messagebox.showerror(
+                "Database Error",
+                str(error),
+                parent=window
+            )
+            return
+
+        (
+            bill_id,
+            rent,
+            food,
+            units,
+            charge,
+            persons,
+            total,
+            per_person,
+            created_at
+        ) = record
+
+        electricity = units * charge
+
+        # SELECT PDF SAVE LOCATION
+
+        path = filedialog.asksaveasfilename(
+            parent=window,
+            defaultextension=".pdf",
+            filetypes=[("PDF Documents", "*.pdf")],
+            initialfile=f"RentEase_Bill_{bill_id}.pdf"
+        )
+
+        if not path:
+            return
+
+        if Path(path).suffix.lower() != ".pdf":
+
+            messagebox.showerror(
+                "Invalid File",
+                "Please choose a PDF filename.",
+                parent=window
+            )
+            return
+
+        # CREATE PDF
+
+        try:
+
+            pdf = canvas.Canvas(path, pagesize=A4)
+
+            width, height = A4
+
+            pdf.setTitle(f"RentEase Bill {bill_id}")
+            pdf.setAuthor("RentEase")
+
+            # HEADER
+
+            pdf.setFillColor(HexColor("#0F172A"))
+
+            pdf.rect(
+                0, height - 150,
+                width, 150,
+                fill=1, stroke=0
+            )
+
+            pdf.setFillColor(HexColor("#8AE0E3"))
+            pdf.setFont("Helvetica-Bold", 32)
+
+            pdf.drawString(
+                40, height - 60, "RentEase"
+            )
+
+            pdf.setFillColor(HexColor("#FFFFFF"))
+            pdf.setFont("Helvetica", 13)
+
+            pdf.drawString(
+                40, height - 85,
+                "Smart Expense Splitter"
+            )
+
+            pdf.setFont("Helvetica-Bold", 16)
+
+            pdf.drawString(
+                40, height - 120,
+                "EXPENSE RECEIPT"
+            )
+
+            # BILL INFORMATION
+
+            pdf.setFillColor(HexColor("#0F172A"))
+            pdf.setFont("Helvetica-Bold", 12)
+
+            pdf.drawString(
+                40, height - 185,
+                f"Bill ID: RE-{bill_id:04d}"
+            )
+
+            pdf.setFont("Helvetica", 11)
+
+            pdf.drawString(
+                40, height - 210,
+                f"Saved Date (UTC): {created_at or 'N/A'}"
+            )
+
+            # TABLE HEADER
+
+            y = height - 260
+
+            pdf.setFillColor(HexColor("#1E293B"))
+
+            pdf.rect(
+                40, y - 10,
+                width - 80, 30,
+                fill=1, stroke=0
+            )
+
+            pdf.setFillColor(HexColor("#FFFFFF"))
+            pdf.setFont("Helvetica-Bold", 12)
+
+            pdf.drawString(55, y, "Description")
+
+            pdf.drawRightString(
+                width - 55, y, "Value"
+            )
+
+            # EXPENSE DETAILS
+
+            details = [
+                ("Room Rent", f"INR {rent:,.2f}"),
+                ("Food Expenses", f"INR {food:,.2f}"),
+                ("Electricity Units", f"{units:,.2f}"),
+                ("Charge Per Unit", f"INR {charge:,.2f}"),
+                ("Electricity Bill", f"INR {electricity:,.2f}"),
+                ("Number of Persons", str(persons))
+            ]
+
+            y -= 40
+
+            for description, value in details:
+
+                pdf.setFillColor(HexColor("#0F172A"))
+                pdf.setFont("Helvetica", 12)
+
+                pdf.drawString(55, y, description)
+
+                pdf.drawRightString(
+                    width - 55, y, value
+                )
+
+                pdf.setStrokeColor(HexColor("#CBD5E1"))
+
+                pdf.line(
+                    40, y - 12,
+                    width - 40, y - 12
+                )
+
+                y -= 38
+
+            # TOTAL EXPENSES
+
+            pdf.setFont("Helvetica-Bold", 15)
+
+            pdf.drawString(
+                55, y, "Total Expenses"
+            )
+
+            pdf.drawRightString(
+                width - 55, y,
+                f"INR {total:,.2f}"
+            )
+
+            # PER PERSON PAYMENT
+
+            y -= 100
+
+            pdf.setFillColor(HexColor("#E2E8F0"))
+
+            pdf.roundRect(
+                40, y,
+                width - 80, 75,
+                10, fill=1, stroke=0
+            )
+
+            pdf.setFillColor(HexColor("#0F172A"))
+            pdf.setFont("Helvetica", 12)
+
+            pdf.drawCentredString(
+                width / 2, y + 50,
+                "Amount Payable Per Person"
+            )
+
+            pdf.setFillColor(HexColor("#0F766E"))
+            pdf.setFont("Helvetica-Bold", 24)
+
+            pdf.drawCentredString(
+                width / 2, y + 20,
+                f"INR {per_person:,.2f}"
+            )
+
+            # FOOTER
+
+            pdf.setFillColor(HexColor("#64748B"))
+            pdf.setFont("Helvetica", 10)
+
+            pdf.drawCentredString(
+                width / 2, 65,
+                "Automatically generated by RentEase"
+            )
+
+            pdf.drawCentredString(
+                width / 2, 48,
+                "Smart Expense Management System"
+            )
+
+            pdf.showPage()
+            pdf.save()
+
+            messagebox.showinfo(
+                "PDF Exported",
+                "Bill PDF generated successfully!",
+                parent=window
+            )
+
+        except Exception as error:
+
+            messagebox.showerror(
+                "PDF Export Error",
+                str(error),
+                parent=window
+            )
+
+
+    # CREATE BUTTONS
+
+    for label, color, action in (
+
+        ("Refresh", "#334155", refresh),
+        ("Delete Bill", "#B91C1C", delete_bill),
+        ("Export CSV", "#059669", export_csv),
+        ("Analytics", "#6366F1", monthly_analytics),
+        ("Export PDF", "#0891B2", export_pdf)
+
+    ):
+
+        tk.Button(actions, text=label, command=action, bg=color,
+                  fg="white", font=("Segoe UI", 11, "bold"),
+                  relief="flat", cursor="hand2").pack(
+                      side="left", padx=8, ipadx=15, ipady=6)
+
+    search.trace_add("write", filter_bills)
+
+    refresh()
+
+
+
 
 history_button = tk.Button(
     chart_frame,
@@ -925,5 +1646,168 @@ history_button.bind(
 # =====================================
 # 22. RUN APPLICATION
 # =====================================
+
+# =====================================
+# ANIMATED SPLASH SCREEN
+# =====================================
+
+def show_splash():
+
+    splash = tk.Toplevel(root)
+
+    splash.overrideredirect(True)
+    splash.configure(bg="#0F172A")
+
+    width = 550
+    height = 420
+
+    screen_width = splash.winfo_screenwidth()
+    screen_height = splash.winfo_screenheight()
+
+    x = (screen_width - width) // 2
+    y = (screen_height - height) // 2
+
+    splash.geometry(f"{width}x{height}+{x}+{y}")
+
+    splash.attributes("-topmost", True)
+
+    # APPLICATION LOGO
+
+    if LOGO_PATH.is_file():
+
+        image = Image.open(LOGO_PATH)
+
+        image = image.resize(
+            (110, 110),
+            Image.Resampling.LANCZOS
+        )
+
+        photo = ImageTk.PhotoImage(image)
+
+        logo = tk.Label(
+            splash,
+            image=photo,
+            bg="#0F172A"
+        )
+
+        logo.image = photo
+
+        logo.pack(pady=(30, 5))
+
+    # APPLICATION NAME
+
+    tk.Label(
+        splash,
+        text="RentEase",
+        font=("Segoe UI", 36, "bold"),
+        bg="#0F172A",
+        fg="#8AE0E3"
+    ).pack()
+
+    # TAGLINE
+
+    tk.Label(
+        splash,
+        text="Split Smart. Live Easy.",
+        font=("Segoe UI", 13),
+        bg="#0F172A",
+        fg="#94A3B8"
+    ).pack(pady=5)
+
+    # PROGRESS BAR
+
+    progress_canvas = tk.Canvas(
+        splash,
+        width=350,
+        height=12,
+        bg="#334155",
+        highlightthickness=0
+    )
+
+    progress_canvas.pack(pady=(25, 10))
+
+    progress_bar = progress_canvas.create_rectangle(
+        0, 0, 0, 12,
+        fill="#8AE0E3",
+        outline=""
+    )
+
+    # LOADING STATUS
+
+    loading_label = tk.Label(
+        splash,
+        text="Starting RentEase...",
+        font=("Segoe UI", 11),
+        bg="#0F172A",
+        fg="#94A3B8"
+    )
+
+    loading_label.pack()
+
+    # VERSION
+
+    tk.Label(
+        splash,
+        text="VERSION 1.0",
+        font=("Segoe UI", 10),
+        bg="#0F172A",
+        fg="#64748B"
+    ).pack(pady=15)
+
+    # LOADING ANIMATION
+
+    def animate_loading(progress=0):
+
+        progress_canvas.coords(
+            progress_bar,
+            0, 0,
+            350 * progress / 100,
+            12
+        )
+
+        if progress < 30:
+
+            message = "Starting RentEase..."
+
+        elif progress < 60:
+
+            message = "Preparing dashboard..."
+
+        elif progress < 90:
+
+            message = "Almost ready..."
+
+        else:
+
+            message = "Ready to launch!"
+
+        loading_label.config(
+            text=f"{message} {progress}%"
+        )
+
+        if progress < 100:
+
+            splash.after(
+                25,
+                lambda: animate_loading(progress + 1)
+            )
+
+        else:
+
+            splash.after(300, launch_app)
+
+    def launch_app():
+
+        splash.destroy()
+
+        root.deiconify()
+
+        root.lift()
+
+    animate_loading()
+
+
+show_splash()
+
 
 root.mainloop()

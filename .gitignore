@@ -11,3 +11,15 @@ build/
 dist/
 *.spec
 .vscode/
+
+# Private data and generated files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.env
+*.csv
+*.pdf
+Installer/
+build/
+dist/
